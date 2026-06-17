@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<!-- 태양계 + 항성풍 파티클 3D 시뮬레이터 (Three.js 단일 파일, CDN 로드) -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solar System — Stellar Wind Simulator</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #000; }
+  #app { position: fixed; inset: 0; }
+  canvas { display: block; }
+
+  #panel {
+    position: fixed; top: 12px; right: 12px; width: 230px;
+    background: rgba(10, 14, 24, 0.82); border: 1px solid rgba(120, 150, 255, 0.25);
+    border-radius: 10px; padding: 14px 16px; color: #cfd8ea;
+    font: 13px/1.5 "Segoe UI", system-ui, sans-serif;
+    user-select: none; z-index: 10; backdrop-filter: blur(4px);
+    max-height: calc(100vh - 40px); overflow-y: auto;
+  }
+  #panel h1 { font-size: 14px; margin: 0 0 10px; color: #fff; letter-spacing: 0.5px; }
+  #panel .section { margin-bottom: 12px; }
+  #panel .label { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #8b97b3; margin-bottom: 4px; }
+  #sim-date { font-size: 16px; color: #ffd877; font-variant-numeric: tabular-nums; }
+  #speed-slider { width: 100%; accent-color: #ffb347; }
+  #speed-value { color: #ffb347; font-weight: 600; }
+  .btn {
+    display: block; width: 100%; padding: 6px 8px; margin-top: 6px;
+    background: rgba(60, 80, 140, 0.35); color: #dfe6f5;
+    border: 1px solid rgba(130, 160, 255, 0.35); border-radius: 6px;
+    font: inherit; cursor: pointer;
+  }
+  .btn:hover { background: rgba(80, 105, 180, 0.5); }
+  .btn.active { background: rgba(255, 179, 71, 0.25); border-color: #ffb347; color: #ffd9a0; }
+  #orbit-toggles label {
+    display: flex; align-items: center; gap: 7px; cursor: pointer; padding: 1px 0;
+  }
+  #orbit-toggles .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+  #orbit-toggles input { accent-color: #ffb347; }
+  #panel .hint { font-size: 11px; color: #6b7690; margin-top: 10px; }
+
+  #popup {
+    position: fixed; display: none; min-width: 180px;
+    background: rgba(12, 16, 28, 0.92); border: 1px solid rgba(255, 200, 100, 0.5);
+    border-radius: 8px; padding: 10px 14px; color: #e8edf7;
+    font: 13px/1.6 "Segoe UI", system-ui, sans-serif; z-index: 20; pointer-events: auto;
+  }
+  #popup h2 { margin: 0 0 4px; font-size: 15px; color: #ffd877; }
+  #popup .close { position: absolute; top: 4px; right: 8px; cursor: pointer; color: #8b97b3; }
+  #popup .close:hover { color: #fff; }
+  #popup td { padding-right: 10px; color: #9aa6c0; }
+  #popup td + td { color: #e8edf7; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div id="panel">
+  <h1>Solar System Simulator</h1>
+  <div class="section">
+    <div class="label">Simulation Date (J2000)</div>
+    <div id="sim-date">—</div>
+  </div>
+  <div class="section">
+    <div class="label">Time Speed <span id="speed-value">×1.0</span></div>
+    <input id="speed-slider" type="range" min="-1" max="2" step="0.01" value="0">
+    <button id="pause-btn" class="btn">⏸ Pause</button>
+  </div>
+  <div class="section">
+    <div class="label">Camera</div>
+    <button id="lock-btn" class="btn active">🔒 Locked to Sun</button>
+  </div>
+  <div class="section">
+    <div class="label">Orbit Paths</div>
+    <div id="orbit-toggles"></div>
+  </div>
+  <div class="hint">Drag: rotate · Wheel: zoom · Right-drag: pan · Click planet: info</div>
+</div>
+
+<div id="popup">
+  <span class="close">✕</span>
+  <h2></h2>
+  <table></table>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+/* ============================================================
+ * CONFIG / DATA
+ * ------------------------------------------------------------
+ * Distance scale: aScene = 28 * AU^0.6  (power compression so
+ * Neptune at 30 AU lands at ~216 units instead of 840).
+ * Planet radius scale: rScene = 0.8 + 1.6*log10(r_km / 2440)
+ * (separate scale so Mercury stays visible next to Jupiter).
+ * Orbital elements are real J2000 values: eccentricity e,
+ * period (days), mean longitude L0, longitude of perihelion w.
+ * ============================================================ */
+const TWO_PI = Math.PI * 2;
+const DEG = Math.PI / 180;
+const SUN_R = 5;
+const BASE_DAYS_PER_SEC = 3;      // sim days per real second at 1x speed
+const WIND_COUNT = 10000;
+const STAR_COUNT = 5000;
+const TAIL_COUNT = 500;           // per comet
+
+const auToScene = au => 28 * Math.pow(au, 0.6);
+const kmToScene = km => 0.8 + 1.6 * Math.log10(km / 2440);
+
+const PLANETS = [
+  { name: 'Mercury', radiusKm: 2440,  a: 0.3871,  e: 0.2056, period: 87.97,   L0: 252.25, w: 77.46,  color: 0x9c8e84, mass: 0.055 },
+  { name: 'Venus',   radiusKm: 6052,  a: 0.7233,  e: 0.0068, period: 224.70,  L0: 181.98, w: 131.53, color: 0xe6c87a, mass: 0.815 },
+  { name: 'Earth',   radiusKm: 6371,  a: 1.0000,  e: 0.0167, period: 365.26,  L0: 100.46, w: 102.94, color: 0x4d8fd1, mass: 1.0   },
+  { name: 'Mars',    radiusKm: 3390,  a: 1.5237,  e: 0.0934, period: 686.98,  L0: 355.45, w: 336.04, color: 0xc1583a, mass: 0.107 },
+  { name: 'Jupiter', radiusKm: 69911, a: 5.2026,  e: 0.0489, period: 4332.59, L0: 34.40,  w: 14.75,  color: 0xc8a06e, mass: 317.8 },
+  { name: 'Saturn',  radiusKm: 58232, a: 9.5371,  e: 0.0565, period: 10759.2, L0: 49.94,  w: 92.43,  color: 0xe3cf9e, mass: 95.2  },
+  { name: 'Uranus',  radiusKm: 25362, a: 19.191,  e: 0.0457, period: 30688.5, L0: 313.23, w: 170.96, color: 0x8fd1d4, mass: 14.5  },
+  { name: 'Neptune', radiusKm: 24622, a: 30.069,  e: 0.0113, period: 60182,   L0: 304.88, w: 44.97,  color: 0x4666e0, mass: 17.1  },
+];
+
+// Derived scene-space orbital params
+for (const p of PLANETS) {
+  p.aScene = auToScene(p.a);
+  p.bScene = p.aScene * Math.sqrt(1 - p.e * p.e);
+  p.rScene = kmToScene(p.radiusKm);
+  p.M0 = (p.L0 - p.w) * DEG;            // mean anomaly at J2000
+  p.wRad = p.w * DEG;
+  p.gm = p.mass * 1.2;                  // tuned fake GM for wind deflection
+}
+
+/* ============================================================
+ * SCENE SETUP
+ * ============================================================ */
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setClearColor(0x000000);
+document.getElementById('app').appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 6000);
+camera.position.set(0, 110, 250);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.minDistance = 10;
+controls.maxDistance = 1200;
+controls.enablePan = false;           // starts locked to sun
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.25));
+const sunLight = new THREE.PointLight(0xfff2dd, 3.0, 0, 0); // decay 0: reach Neptune
+scene.add(sunLight);
+
+/* ============================================================
+ * SUN + CORONA
+ * ============================================================ */
+const sun = new THREE.Mesh(
+  new THREE.SphereGeometry(SUN_R, 48, 48),
+  new THREE.MeshBasicMaterial({ color: 0xffdf8a })
+);
+scene.add(sun);
+
+// Fresnel-style glow shell (view-space normal falloff, additive, back side)
+const coronaMat = new THREE.ShaderMaterial({
+  uniforms: { uColor: { value: new THREE.Color(0xffaa33) } },
+  vertexShader: `
+    varying vec3 vNormal;
+    void main() {
+      vNormal = normalize(normalMatrix * normal);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: `
+    uniform vec3 uColor;
+    varying vec3 vNormal;
+    void main() {
+      float intensity = pow(max(0.0, 0.62 - dot(vNormal, vec3(0.0, 0.0, 1.0))), 3.0);
+      gl_FragColor = vec4(uColor * intensity * 2.2, 1.0);
+    }`,
+  side: THREE.BackSide,
+  blending: THREE.AdditiveBlending,
+  transparent: true,
+  depthWrite: false,
+});
+const corona = new THREE.Mesh(new THREE.SphereGeometry(SUN_R * 2.1, 48, 48), coronaMat);
+scene.add(corona);
+
+// Big soft halo sprite (radial-gradient canvas texture)
+function makeGlowTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+  g.addColorStop(0.0, 'rgba(255, 230, 170, 0.85)');
+  g.addColorStop(0.25, 'rgba(255, 180, 80, 0.35)');
+  g.addColorStop(0.6, 'rgba(255, 130, 40, 0.08)');
+  g.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 256, 256);
+  return new THREE.CanvasTexture(c);
+}
+const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: makeGlowTexture(),
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  transparent: true,
+}));
+halo.scale.setScalar(SUN_R * 9);
+scene.add(halo);
+
+/* ============================================================
+ * KEPLER SOLVER
+ * ============================================================ */
+function solveKepler(M, e, iters) {
+  let E = M;
+  for (let i = 0; i < iters; i++) {
+    E -= (E - e * Math.sin(E) - M) / (1 - e * Math.cos(E));
+  }
+  return E;
+}
+
+// Position on ellipse (sun at focus), rotated by longitude of perihelion w.
+// Writes into target THREE.Vector3, y = 0 (ecliptic plane).
+function ellipsePos(aS, bS, e, E, wRad, target) {
+  const xo = aS * (Math.cos(E) - e);
+  const zo = bS * Math.sin(E);
+  const cw = Math.cos(wRad), sw = Math.sin(wRad);
+  target.set(xo * cw - zo * sw, 0, xo * sw + zo * cw);
+  return target;
+}
+
+/* ============================================================
+ * PLANETS + ORBIT LINES + HIT SPHERES
+ * ============================================================ */
+const planetMeshes = [];
+const hitSpheres = [];
+const orbitLines = {};
+
+for (const p of PLANETS) {
+  const mesh = new THREE.Mesh(
+    new THREE.SphereGeometry(p.rScene, 32, 32),
+    new THREE.MeshStandardMaterial({ color: p.color, roughness: 0.85, metalness: 0.05 })
+  );
+  mesh.userData.planet = p;
+  scene.add(mesh);
+  planetMeshes.push(mesh);
+  p.mesh = mesh;
+  p.pos = new THREE.Vector3();
+
+  // Invisible (opacity 0) larger hit sphere so small planets are clickable
+  const hit = new THREE.Mesh(
+    new THREE.SphereGeometry(Math.max(p.rScene * 2.5, 3), 8, 8),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+  );
+  hit.userData.planet = p;
+  scene.add(hit);
+  hitSpheres.push(hit);
+  p.hit = hit;
+
+  // Saturn ring: flat ring, tilted ~27 degrees
+  if (p.name === 'Saturn') {
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(p.rScene * 1.4, p.rScene * 2.3, 64),
+      new THREE.MeshBasicMaterial({
+        color: 0xcdb98a, side: THREE.DoubleSide,
+        transparent: true, opacity: 0.55, depthWrite: false,
+      })
+    );
+    ring.rotation.x = -Math.PI / 2 + 27 * DEG;
+    mesh.add(ring);
+  }
+
+  // Semi-transparent orbit path (precomputed ellipse, 256 samples of E)
+  const pts = [];
+  const v = new THREE.Vector3();
+  for (let i = 0; i < 256; i++) {
+    ellipsePos(p.aScene, p.bScene, p.e, (i / 256) * TWO_PI, p.wRad, v);
+    pts.push(v.x, v.y, v.z);
+  }
+  const orbitGeo = new THREE.BufferGeometry();
+  orbitGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pts), 3));
+  const line = new THREE.LineLoop(orbitGeo, new THREE.LineBasicMaterial({
+    color: p.color, transparent: true, opacity: 0.3,
+  }));
+  scene.add(line);
+  orbitLines[p.name] = line;
+}
+
+/* ============================================================
+ * BACKGROUND STARFIELD (GPU twinkle shader)
+ * ============================================================ */
+const starGeo = new THREE.BufferGeometry();
+{
+  const pos = new Float32Array(STAR_COUNT * 3);
+  const col = new Float32Array(STAR_COUNT * 3);
+  const phase = new Float32Array(STAR_COUNT);
+  const size = new Float32Array(STAR_COUNT);
+  const tints = [[1, 1, 1], [0.75, 0.85, 1], [1, 0.92, 0.75], [1, 0.8, 0.8]];
+  for (let i = 0; i < STAR_COUNT; i++) {
+    // uniform point on sphere shell, radius 1400-1800
+    const u = Math.random() * 2 - 1;
+    const th = Math.random() * TWO_PI;
+    const r = 1400 + Math.random() * 400;
+    const s = Math.sqrt(1 - u * u);
+    pos[i * 3] = r * s * Math.cos(th);
+    pos[i * 3 + 1] = r * u;
+    pos[i * 3 + 2] = r * s * Math.sin(th);
+    const t = tints[(Math.random() * tints.length) | 0];
+    const b = 0.6 + Math.random() * 0.4;
+    col[i * 3] = t[0] * b; col[i * 3 + 1] = t[1] * b; col[i * 3 + 2] = t[2] * b;
+    phase[i] = Math.random() * TWO_PI;
+    size[i] = 2 + Math.random() * 4;
+  }
+  starGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  starGeo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+  starGeo.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1));
+  starGeo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+}
+const starMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 } },
+  vertexShader: `
+    attribute vec3 aColor;
+    attribute float aPhase;
+    attribute float aSize;
+    uniform float uTime;
+    varying vec3 vColor;
+    varying float vTwinkle;
+    void main() {
+      vColor = aColor;
+      vTwinkle = 0.65 + 0.35 * sin(uTime * (0.6 + fract(aPhase) * 1.8) + aPhase * 7.0);
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      gl_PointSize = max(1.0, aSize * (1300.0 / -mv.z));
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: `
+    varying vec3 vColor;
+    varying float vTwinkle;
+    void main() {
+      float d = length(gl_PointCoord - 0.5);
+      float a = smoothstep(0.5, 0.08, d) * vTwinkle;
+      gl_FragColor = vec4(vColor * a, 1.0);
+    }`,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  transparent: true,
+});
+scene.add(new THREE.Points(starGeo, starMat));
+
+/* ============================================================
+ * STELLAR WIND (CPU-integrated, gravity-deflected by planets)
+ * Velocities in scene-units per sim-day. Wind dt is clamped so
+ * very high time speeds don't blow up the integrator.
+ * ============================================================ */
+const windPos = new Float32Array(WIND_COUNT * 3);
+const windVel = new Float32Array(WIND_COUNT * 3);
+const windLife = new Float32Array(WIND_COUNT);
+const WIND_BOUND = 290;
+
+function spawnWind(i) {
+  const u = Math.random() * 2 - 1;
+  const th = Math.random() * TWO_PI;
+  const s = Math.sqrt(1 - u * u);
+  const dx = s * Math.cos(th), dy = u, dz = s * Math.sin(th);
+  const r = SUN_R + 0.5 + Math.random() * 1.5;
+  windPos[i * 3] = dx * r; windPos[i * 3 + 1] = dy * r; windPos[i * 3 + 2] = dz * r;
+  const v = 6 + Math.random() * 6;
+  windVel[i * 3] = dx * v; windVel[i * 3 + 1] = dy * v; windVel[i * 3 + 2] = dz * v;
+  windLife[i] = 30 + Math.random() * 40;
+}
+for (let i = 0; i < WIND_COUNT; i++) {
+  spawnWind(i);
+  // pre-scatter so the wind starts as a filled cloud, not a shell
+  const t = Math.random() * 25;
+  windPos[i * 3] += windVel[i * 3] * t;
+  windPos[i * 3 + 1] += windVel[i * 3 + 1] * t;
+  windPos[i * 3 + 2] += windVel[i * 3 + 2] * t;
+  windLife[i] -= t;
+}
+const windGeo = new THREE.BufferGeometry();
+windGeo.setAttribute('position', new THREE.BufferAttribute(windPos, 3));
+const windPoints = new THREE.Points(windGeo, new THREE.PointsMaterial({
+  color: 0xffe9b0, size: 0.65, sizeAttenuation: true,
+  transparent: true, opacity: 0.5,
+  blending: THREE.AdditiveBlending, depthWrite: false,
+}));
+scene.add(windPoints);
+
+// flat per-frame cache of planet position + GM (avoids Vector3 churn in hot loop)
+const gravCache = new Float64Array(PLANETS.length * 5); // x, y, z, gm, minDistSq
+
+function updateWind(dtDays) {
+  const dt = Math.min(dtDays, 1.5); // integrator stability clamp
+  if (dt <= 0) return;
+  for (let k = 0; k < PLANETS.length; k++) {
+    const p = PLANETS[k];
+    gravCache[k * 5] = p.pos.x;
+    gravCache[k * 5 + 1] = p.pos.y;
+    gravCache[k * 5 + 2] = p.pos.z;
+    gravCache[k * 5 + 3] = p.gm;
+    const md = p.rScene * 1.5;
+    gravCache[k * 5 + 4] = md * md;
+  }
+  const n = PLANETS.length;
+  for (let i = 0; i < WIND_COUNT; i++) {
+    const ix = i * 3;
+    let px = windPos[ix], py = windPos[ix + 1], pz = windPos[ix + 2];
+    let vx = windVel[ix], vy = windVel[ix + 1], vz = windVel[ix + 2];
+    for (let k = 0; k < n; k++) {
+      const kx = k * 5;
+      const dx = gravCache[kx] - px, dy = gravCache[kx + 1] - py, dz = gravCache[kx + 2] - pz;
+      let d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < gravCache[kx + 4]) d2 = gravCache[kx + 4];
+      const f = gravCache[kx + 3] / (d2 * Math.sqrt(d2)) * dt; // GM/d^2 * unit-vector * dt
+      vx += dx * f; vy += dy * f; vz += dz * f;
+    }
+    px += vx * dt; py += vy * dt; pz += vz * dt;
+    windLife[i] -= dt;
+    if (windLife[i] <= 0 || px * px + py * py + pz * pz > WIND_BOUND * WIND_BOUND) {
+      spawnWind(i);
+    } else {
+      windPos[ix] = px; windPos[ix + 1] = py; windPos[ix + 2] = pz;
+      windVel[ix] = vx; windVel[ix + 1] = vy; windVel[ix + 2] = vz;
+    }
+  }
+  windGeo.attributes.position.needsUpdate = true;
+}
+
+/* ============================================================
+ * COMETS (high-e Kepler orbits, inclined; anti-sunward tails)
+ * ============================================================ */
+const COMETS = [
+  { a: 16, e: 0.90, period: 3800, incl: 22 * DEG,  node: 40 * DEG,  M0: 2.4, color: new THREE.Color(0xaaddff) },
+  { a: 9,  e: 0.85, period: 1700, incl: -35 * DEG, node: 200 * DEG, M0: 5.5, color: new THREE.Color(0xcfeeff) },
+];
+
+for (const c of COMETS) {
+  c.aScene = auToScene(c.a);
+  c.bScene = c.aScene * Math.sqrt(1 - c.e * c.e);
+  c.basis = new THREE.Matrix4()
+    .makeRotationY(c.node)
+    .multiply(new THREE.Matrix4().makeRotationX(c.incl));
+  c.pos = new THREE.Vector3();
+
+  c.head = new THREE.Mesh(
+    new THREE.SphereGeometry(0.7, 16, 16),
+    new THREE.MeshBasicMaterial({ color: 0xeefaff })
+  );
+  scene.add(c.head);
+
+  // tail ring buffer: dead particles fade to black (invisible w/ additive)
+  c.tailPos = new Float32Array(TAIL_COUNT * 3);
+  c.tailVel = new Float32Array(TAIL_COUNT * 3);
+  c.tailAge = new Float32Array(TAIL_COUNT).fill(1e9);
+  c.tailLife = 22; // days
+  c.tailCol = new Float32Array(TAIL_COUNT * 3);
+  c.cursor = 0;
+  c.emitAcc = 0;
+  c.tailGeo = new THREE.BufferGeometry();
+  c.tailGeo.setAttribute('position', new THREE.BufferAttribute(c.tailPos, 3));
+  c.tailGeo.setAttribute('color', new THREE.BufferAttribute(c.tailCol, 3));
+  c.tailPoints = new THREE.Points(c.tailGeo, new THREE.PointsMaterial({
+    size: 1.1, sizeAttenuation: true, vertexColors: true,
+    blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
+  }));
+  scene.add(c.tailPoints);
+}
+
+const _v = new THREE.Vector3();
+function updateComets(simDays, dtDays) {
+  const dt = Math.min(dtDays, 1.5);
+  for (const c of COMETS) {
+    const M = c.M0 + TWO_PI * (simDays / c.period);
+    const E = solveKepler(((M % TWO_PI) + TWO_PI) % TWO_PI, c.e, 14);
+    ellipsePos(c.aScene, c.bScene, c.e, E, 0, c.pos).applyMatrix4(c.basis);
+    c.head.position.copy(c.pos);
+
+    if (dt <= 0) continue;
+    const r = c.pos.length();
+    // emission rate ~ 1/r^2: tail blooms near perihelion
+    c.emitAcc += Math.min(40, 12000 / (r * r)) * dt;
+    const antiSun = _v.copy(c.pos).normalize();
+    while (c.emitAcc >= 1) {
+      c.emitAcc -= 1;
+      const j = c.cursor;
+      c.cursor = (c.cursor + 1) % TAIL_COUNT;
+      c.tailPos[j * 3] = c.pos.x + (Math.random() - 0.5) * 0.6;
+      c.tailPos[j * 3 + 1] = c.pos.y + (Math.random() - 0.5) * 0.6;
+      c.tailPos[j * 3 + 2] = c.pos.z + (Math.random() - 0.5) * 0.6;
+      c.tailVel[j * 3] = antiSun.x * 1.6 + (Math.random() - 0.5) * 0.5;
+      c.tailVel[j * 3 + 1] = antiSun.y * 1.6 + (Math.random() - 0.5) * 0.5;
+      c.tailVel[j * 3 + 2] = antiSun.z * 1.6 + (Math.random() - 0.5) * 0.5;
+      c.tailAge[j] = 0;
+    }
+    for (let j = 0; j < TAIL_COUNT; j++) {
+      if (c.tailAge[j] > c.tailLife) continue;
+      c.tailAge[j] += dt;
+      c.tailPos[j * 3] += c.tailVel[j * 3] * dt;
+      c.tailPos[j * 3 + 1] += c.tailVel[j * 3 + 1] * dt;
+      c.tailPos[j * 3 + 2] += c.tailVel[j * 3 + 2] * dt;
+      const a = Math.max(0, 1 - c.tailAge[j] / c.tailLife);
+      c.tailCol[j * 3] = c.color.r * a;
+      c.tailCol[j * 3 + 1] = c.color.g * a;
+      c.tailCol[j * 3 + 2] = c.color.b * a;
+    }
+    c.tailGeo.attributes.position.needsUpdate = true;
+    c.tailGeo.attributes.color.needsUpdate = true;
+  }
+}
+
+/* ============================================================
+ * POST-PROCESSING (bloom)
+ * ============================================================ */
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(
+  new THREE.Vector2(innerWidth, innerHeight), 1.1, 0.45, 0.75
+);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+/* ============================================================
+ * UI WIRING
+ * ============================================================ */
+const J2000_MS = Date.UTC(2000, 0, 1, 12);
+let simDays = (Date.now() - J2000_MS) / 86400000; // start at today's date
+let speed = 1;
+let paused = false;
+let lockedToSun = true;
+
+const dateEl = document.getElementById('sim-date');
+const speedSlider = document.getElementById('speed-slider');
+const speedValue = document.getElementById('speed-value');
+const pauseBtn = document.getElementById('pause-btn');
+const lockBtn = document.getElementById('lock-btn');
+
+speedSlider.addEventListener('input', () => {
+  speed = Math.pow(10, parseFloat(speedSlider.value)); // log scale 0.1x..100x
+  speedValue.textContent = '×' + (speed < 1 ? speed.toFixed(2) : speed.toFixed(1));
+});
+
+pauseBtn.addEventListener('click', () => {
+  paused = !paused;
+  pauseBtn.textContent = paused ? '▶ Play' : '⏸ Pause';
+  pauseBtn.classList.toggle('active', paused);
+});
+
+lockBtn.addEventListener('click', () => {
+  lockedToSun = !lockedToSun;
+  controls.enablePan = !lockedToSun;
+  if (lockedToSun) controls.target.set(0, 0, 0);
+  lockBtn.textContent = lockedToSun ? '🔒 Locked to Sun' : '🔓 Free Camera';
+  lockBtn.classList.toggle('active', lockedToSun);
+});
+
+// per-planet orbit visibility toggles
+const togglesEl = document.getElementById('orbit-toggles');
+for (const p of PLANETS) {
+  const label = document.createElement('label');
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.checked = true;
+  cb.addEventListener('change', () => { orbitLines[p.name].visible = cb.checked; });
+  const dot = document.createElement('span');
+  dot.className = 'dot';
+  dot.style.background = '#' + p.color.toString(16).padStart(6, '0');
+  label.append(cb, dot, document.createTextNode(p.name));
+  togglesEl.appendChild(label);
+}
+
+function updateDate() {
+  const d = new Date(J2000_MS + simDays * 86400000);
+  dateEl.textContent = d.toISOString().slice(0, 10);
+}
+
+/* ============================================================
+ * PLANET PICKING + POPUP
+ * ============================================================ */
+const popup = document.getElementById('popup');
+const popupTitle = popup.querySelector('h2');
+const popupTable = popup.querySelector('table');
+popup.querySelector('.close').addEventListener('click', () => popup.style.display = 'none');
+
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+let downX = 0, downY = 0;
+
+renderer.domElement.addEventListener('pointerdown', e => { downX = e.clientX; downY = e.clientY; });
+renderer.domElement.addEventListener('pointerup', e => {
+  // ignore drags (>5px movement) and non-left buttons
+  if (e.button !== 0 || Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
+  pointer.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(pointer, camera);
+  const hits = raycaster.intersectObjects(hitSpheres, false);
+  if (hits.length === 0) { popup.style.display = 'none'; return; }
+  const p = hits[0].object.userData.planet;
+  popupTitle.textContent = p.name;
+  const years = p.period / 365.26;
+  popupTable.innerHTML =
+    `<tr><td>Radius</td><td>${p.radiusKm.toLocaleString()} km</td></tr>` +
+    `<tr><td>Orbital period</td><td>${p.period.toLocaleString()} days` +
+    (years >= 1 ? ` (${years.toFixed(1)} yr)` : '') + `</td></tr>` +
+    `<tr><td>Eccentricity</td><td>${p.e}</td></tr>` +
+    `<tr><td>Semi-major axis</td><td>${p.a} AU</td></tr>`;
+  popup.style.display = 'block';
+  popup.style.left = Math.min(e.clientX + 14, innerWidth - 230) + 'px';
+  popup.style.top = Math.min(e.clientY + 14, innerHeight - 160) + 'px';
+});
+
+/* ============================================================
+ * RESIZE + ANIMATION LOOP
+ * ============================================================ */
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+});
+
+const clock = new THREE.Clock();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const delta = Math.min(clock.getDelta(), 0.05); // clamp tab-switch jumps
+  const dtDays = paused ? 0 : delta * BASE_DAYS_PER_SEC * speed;
+  simDays += dtDays;
+
+  // planets: Kepler propagation
+  for (const p of PLANETS) {
+    const M = p.M0 + TWO_PI * (simDays / p.period);
+    const E = solveKepler(((M % TWO_PI) + TWO_PI) % TWO_PI, p.e, 6);
+    ellipsePos(p.aScene, p.bScene, p.e, E, p.wRad, p.pos);
+    p.mesh.position.copy(p.pos);
+    p.hit.position.copy(p.pos);
+    p.mesh.rotation.y += delta * 0.4;
+  }
+
+  updateWind(dtDays);
+  updateComets(simDays, dtDays);
+
+  sun.rotation.y += delta * 0.05;
+  starMat.uniforms.uTime.value += delta;
+
+  if (lockedToSun) controls.target.set(0, 0, 0);
+  controls.update();
+  updateDate();
+  composer.render();
+}
+
+updateDate();
+animate();
+</script>
+</body>
+</html>

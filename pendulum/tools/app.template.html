@@ -1,0 +1,1441 @@
+<!DOCTYPE html>
+<!-- 역진자 제어이론 시뮬레이터 (단일/이중 × PID/LQR/RL) — tools/inject.mjs가 코어/가중치를 주입해 index.html 생성 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inverted Pendulum Control Simulator</title>
+<style>
+  :root {
+    --bg: #08091a;
+    --panel: rgba(15, 20, 40, 0.85);
+    --border: #1a2a4a;
+    --text: #e0e8ff;
+    --pid: #00d4ff;
+    --lqr: #00ff88;
+    --rl: #ff6b6b;
+    --accent: var(--pid);
+  }
+  body[data-ctl="pid"] { --accent: var(--pid); }
+  body[data-ctl="lqr"] { --accent: var(--lqr); }
+  body[data-ctl="rl"]  { --accent: var(--rl); }
+  body[data-ctl="manual"] { --accent: #ffb347; }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 13px/1.45 'Segoe UI', system-ui, sans-serif;
+    display: flex; flex-direction: column;
+  }
+  .num { font-family: 'Courier New', monospace; }
+
+  /* ---------- top bar ---------- */
+  #topbar {
+    display: flex; align-items: center; gap: 12px;
+    padding: 8px 14px; border-bottom: 1px solid var(--border);
+    background: var(--panel); flex: 0 0 auto;
+  }
+  #topbar h1 { font-size: 15px; font-weight: 600; letter-spacing: 0.4px; margin-right: 6px; }
+  .badge {
+    padding: 2px 10px; border-radius: 10px; font-size: 11px; font-weight: 700;
+    border: 1px solid currentColor; letter-spacing: 0.8px;
+  }
+  #sysBadge { color: var(--pid); }
+  #sysBadge.double { color: #ff9500; }
+  #ctlBadge { color: var(--accent); }
+  #topMetrics { display: flex; gap: 14px; margin-left: auto; font-size: 12px; color: #8fa0cc; }
+  #topMetrics b { color: var(--text); font-weight: 600; }
+  #topbar button {
+    background: #11213f; color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 4px 14px; cursor: pointer; font-size: 12px;
+  }
+  #topbar button:hover { border-color: var(--accent); color: var(--accent); }
+
+  /* ---------- system tabs ---------- */
+  #sysTabs { display: flex; gap: 6px; padding: 8px 14px 0; flex: 0 0 auto; }
+  #sysTabs button {
+    background: transparent; color: #8fa0cc; border: 1px solid var(--border);
+    border-bottom: none; border-radius: 8px 8px 0 0; padding: 7px 22px;
+    cursor: pointer; font-size: 13px; font-weight: 600;
+  }
+  #sysTabs button.on { background: var(--panel); color: var(--text); border-color: #2a4070; }
+  #sysTabs button[data-sys="single"].on { box-shadow: inset 0 2px 0 var(--pid); }
+  #sysTabs button[data-sys="double"].on { box-shadow: inset 0 2px 0 #ff9500; }
+
+  /* ---------- layout ---------- */
+  main { flex: 1; display: flex; gap: 8px; padding: 8px 10px 10px; min-height: 0; }
+  aside {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    overflow-y: auto; overflow-x: hidden;
+  }
+  #leftPanel { width: 264px; flex: 0 0 auto; padding: 6px; }
+  #viewport { flex: 1; position: relative; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; min-width: 200px; }
+  #viewport canvas { display: block; }
+  #rightPanel { width: 396px; flex: 0 0 auto; display: flex; flex-direction: column; padding: 8px; }
+
+  /* ---------- left panel sections ---------- */
+  details { border-bottom: 1px solid var(--border); padding: 2px 4px 8px; }
+  details:last-child { border-bottom: none; }
+  summary {
+    cursor: pointer; list-style: none; font-size: 11px; font-weight: 700;
+    letter-spacing: 1.2px; text-transform: uppercase; color: #8fa0cc;
+    padding: 7px 2px 5px; user-select: none; display: flex; align-items: center;
+  }
+  summary::before {
+    content: '▸'; display: inline-block; margin-right: 6px; color: var(--accent);
+    transition: transform 0.18s ease;
+  }
+  details[open] > summary::before { transform: rotate(90deg); }
+  .row { display: flex; align-items: center; gap: 8px; margin: 5px 2px; }
+  .row label { flex: 0 0 64px; font-size: 11px; color: #aab8e0; }
+  .row .val { flex: 0 0 56px; text-align: right; font-size: 11px; color: var(--accent); }
+  input[type=range] {
+    flex: 1; -webkit-appearance: none; height: 4px; border-radius: 2px;
+    background: #1d2c50; outline: none; cursor: pointer;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 13px; height: 13px; border-radius: 50%;
+    background: var(--accent); border: 2px solid #0a1228;
+  }
+  input[type=range]::-moz-range-thumb {
+    width: 11px; height: 11px; border-radius: 50%;
+    background: var(--accent); border: 2px solid #0a1228;
+  }
+  .radioRow { display: flex; gap: 6px; margin: 6px 2px; flex-wrap: wrap; }
+  .radioRow label {
+    flex: 1; text-align: center; padding: 5px 0; border: 1px solid var(--border);
+    border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; color: #8fa0cc;
+    min-width: 40px;
+  }
+  .radioRow input { display: none; }
+  .radioRow input:checked + span { color: var(--accent); }
+  .radioRow label:has(input:checked) { border-color: var(--accent); color: var(--accent); background: rgba(255,255,255,0.03); }
+  .grpTitle { font-size: 10px; font-weight: 700; color: #6f80aa; letter-spacing: 0.8px; margin: 8px 2px 2px; text-transform: uppercase; }
+  .btn {
+    display: block; width: 100%; margin: 6px 0; padding: 7px; border-radius: 6px;
+    background: #11213f; border: 1px solid var(--border); color: var(--text);
+    cursor: pointer; font-size: 12px; font-weight: 600;
+  }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn.accent { border-color: var(--accent); color: var(--accent); }
+  .checkRow { display: flex; align-items: center; gap: 8px; margin: 6px 2px; font-size: 12px; color: #aab8e0; cursor: pointer; }
+  .checkRow input { accent-color: var(--accent); }
+  #eqBox {
+    font: 11px/1.7 'Courier New', monospace; color: #9fd4ff;
+    white-space: pre-wrap; padding: 4px 2px; word-break: break-word;
+  }
+  #kVec { font: 11px/1.6 'Courier New', monospace; color: var(--lqr); white-space: pre-wrap; margin: 4px 2px; }
+  #sysIndicator { font-size: 12px; padding: 4px 2px; color: #aab8e0; }
+  #sysIndicator b { color: var(--text); }
+  #rlStatusLine { font-size: 11px; color: #aab8e0; margin: 4px 2px; }
+  #rlStatusLine b { color: var(--accent); }
+
+  /* ---------- right panel ---------- */
+  #chartTabs { display: flex; gap: 4px; margin-bottom: 8px; flex: 0 0 auto; }
+  #chartTabs button {
+    flex: 1; background: transparent; border: 1px solid var(--border); color: #8fa0cc;
+    border-radius: 6px; padding: 6px 2px; cursor: pointer; font-size: 11.5px; font-weight: 600;
+  }
+  #chartTabs button.on { color: var(--accent); border-color: var(--accent); background: rgba(255,255,255,0.03); }
+  .ctab { display: none; flex: 1; min-height: 0; flex-direction: column; gap: 8px; overflow-y: auto; }
+  .ctab.on { display: flex; }
+  .chartBox {
+    position: relative; background: rgba(8, 12, 28, 0.6); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px; height: 220px; flex: 0 0 auto;
+  }
+  .chartBox.big { height: 280px; }
+  .chartBox.small { height: 150px; }
+  .rewardLive {
+    font-size: 13px; color: #8fa0cc; padding: 8px 10px; background: rgba(8,12,28,0.6);
+    border: 1px solid var(--border); border-radius: 8px;
+  }
+  .rewardLive b { font-size: 20px; color: var(--accent); font-family: 'Courier New', monospace; margin-left: 8px; }
+  #statGrid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+  #statGrid > div {
+    background: rgba(8,12,28,0.6); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px; font-size: 10.5px; color: #8fa0cc; text-align: center;
+  }
+  #statGrid b { display: block; font-size: 16px; color: var(--text); font-family: 'Courier New', monospace; margin-top: 3px; }
+
+  /* ---------- NN tab ---------- */
+  #nnStatus { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
+  #trainBadge {
+    background: rgba(0,255,136,0.12); color: var(--lqr); border: 1px solid var(--lqr);
+    border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 700;
+  }
+  #progWrap { flex: 1; height: 8px; background: #14203c; border-radius: 4px; overflow: hidden; }
+  #progBar { height: 100%; width: 0%; background: var(--rl); transition: width 0.2s linear; }
+  #epLabel { font-size: 11px; color: #aab8e0; font-family: 'Courier New', monospace; min-width: 90px; text-align: right; }
+  #nnWrap { background: rgba(8,12,28,0.6); border: 1px solid var(--border); border-radius: 8px; flex: 0 0 auto; }
+  #nnWrap svg { display: block; width: 100%; height: auto; }
+  #nnDisabled { padding: 30px 10px; text-align: center; color: #51618f; font-size: 12px; }
+  .hidden { display: none !important; }
+
+  /* ---------- manual mode HUD ---------- */
+  #manualHud {
+    position: absolute; left: 0; right: 0; bottom: 10px; z-index: 4;
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    pointer-events: none;
+  }
+  #mhBarWrap {
+    width: 260px; height: 10px; border: 1px solid #ffb347; border-radius: 5px;
+    background: rgba(8, 12, 28, 0.7); position: relative; overflow: hidden;
+  }
+  #mhBarWrap::after {
+    content: ''; position: absolute; left: 50%; top: 0; bottom: 0;
+    width: 1px; background: rgba(255, 179, 71, 0.5);
+  }
+  #mhBar { position: absolute; top: 0; bottom: 0; left: 50%; width: 0; background: #ffb347; }
+  #mhLabel { font-size: 12px; color: #ffb347; text-shadow: 0 1px 2px #000; }
+  #mhHint { font-size: 11px; color: #8fa0cc; text-shadow: 0 1px 2px #000; }
+  .hintText { font-size: 11.5px; color: #aab8e0; line-height: 1.6; padding: 4px 2px; }
+  .hintText b { color: #ffb347; }
+  #perfNA {
+    background: rgba(255, 179, 71, 0.08); border: 1px solid #ffb347; border-radius: 8px;
+    color: #ffb347; text-align: center; padding: 14px; font-size: 13px; font-weight: 600;
+  }
+
+  /* ---------- overlays ---------- */
+  #vpOverlay {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(8, 9, 26, 0.55); z-index: 5; pointer-events: none;
+  }
+  #vpOverlay .msg {
+    background: var(--panel); border: 1px solid var(--rl); border-radius: 10px;
+    padding: 16px 30px; text-align: center; font-size: 15px; font-weight: 600;
+  }
+  #vpOverlay .msg small { display: block; color: #8fa0cc; font-size: 12px; margin-top: 4px; }
+  #infoOverlay {
+    position: fixed; inset: 0; background: rgba(4, 6, 16, 0.75); z-index: 50;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #infoCard {
+    width: min(560px, 90vw); max-height: 80vh; overflow-y: auto;
+    background: #0d1430; border: 1px solid #2a4070; border-radius: 12px; padding: 22px 26px;
+  }
+  #infoCard h2 { font-size: 16px; margin-bottom: 10px; color: var(--pid); }
+  #infoCard h3 { font-size: 13px; margin: 12px 0 4px; color: var(--lqr); }
+  #infoCard p { font-size: 12.5px; color: #b8c4e8; margin: 4px 0; }
+  #infoCard code { font-family: 'Courier New', monospace; color: #9fd4ff; font-size: 11.5px; }
+  #infoClose { float: right; background: none; border: none; color: #8fa0cc; font-size: 18px; cursor: pointer; }
+</style>
+</head>
+<body data-ctl="pid">
+
+<header id="topbar">
+  <h1>Inverted Pendulum Control Simulator</h1>
+  <span class="badge" id="sysBadge">SINGLE</span>
+  <span class="badge" id="ctlBadge">PID</span>
+  <div id="topMetrics">
+    <span>EP <b class="num" id="mEp">1</b></span>
+    <span>t <b class="num" id="mTime">0.0</b> s</span>
+    <span>FPS <b class="num" id="mFps">--</b></span>
+  </div>
+  <button id="resetBtn">Reset</button>
+  <button id="infoBtn">Info</button>
+</header>
+
+<nav id="sysTabs">
+  <button data-sys="single" class="on">Single Pendulum</button>
+  <button data-sys="double">Double Pendulum</button>
+</nav>
+
+<main>
+  <aside id="leftPanel">
+    <details open>
+      <summary>System</summary>
+      <div id="sysIndicator"></div>
+    </details>
+    <details open>
+      <summary>Controller</summary>
+      <div class="radioRow" id="ctlRadios">
+        <label><input type="radio" name="ctl" value="pid" checked><span>PID</span></label>
+        <label><input type="radio" name="ctl" value="lqr"><span>LQR</span></label>
+        <label><input type="radio" name="ctl" value="rl"><span>RL</span></label>
+        <label><input type="radio" name="ctl" value="manual"><span>Manual</span></label>
+      </div>
+    </details>
+    <details open>
+      <summary>Parameters</summary>
+      <div id="paramBox"></div>
+    </details>
+    <details>
+      <summary>Disturbances</summary>
+      <div id="distBox"></div>
+      <button class="btn" id="kickBtn">⚡ Kick</button>
+    </details>
+    <details>
+      <summary>Initial Conditions</summary>
+      <div id="icBox"></div>
+      <label class="checkRow"><input type="checkbox" id="icRand"> Randomize on reset</label>
+    </details>
+    <details>
+      <summary>Simulation Speed</summary>
+      <div class="radioRow" id="speedRadios"></div>
+    </details>
+    <details open>
+      <summary>Equations</summary>
+      <pre id="eqBox"></pre>
+    </details>
+  </aside>
+
+  <section id="viewport">
+    <div id="vpOverlay" class="hidden"><div class="msg" id="vpMsg"></div></div>
+    <div id="manualHud" class="hidden">
+      <div id="mhBarWrap"><div id="mhBar"></div></div>
+      <div id="mhLabel" class="num">Force: 0.0 N</div>
+      <div id="mhHint">← → Arrow keys&nbsp;&nbsp;|&nbsp;&nbsp;Click &amp; drag canvas to apply force</div>
+    </div>
+  </section>
+
+  <aside id="rightPanel">
+    <nav id="chartTabs">
+      <button data-tab="state" class="on">State</button>
+      <button data-tab="phase">Phase Space</button>
+      <button data-tab="perf">Performance</button>
+      <button data-tab="nn">Neural Net</button>
+    </nav>
+    <div id="tab-state" class="ctab on">
+      <div class="chartBox big"><canvas id="stateChart"></canvas></div>
+      <div class="chartBox"><canvas id="forceChart"></canvas></div>
+    </div>
+    <div id="tab-phase" class="ctab">
+      <div class="chartBox big"><canvas id="phase1Chart"></canvas></div>
+      <div class="chartBox big" id="phase2Box"><canvas id="phase2Chart"></canvas></div>
+    </div>
+    <div id="tab-perf" class="ctab">
+      <div id="perfNA" class="hidden">N/A — Manual Mode</div>
+      <div class="rewardLive">Live reward r(t) =<b class="num" id="liveReward">0.000</b></div>
+      <div class="chartBox"><canvas id="epChart"></canvas></div>
+      <div id="statGrid">
+        <div>EPISODE LENGTH<b id="stEpLen">0.0 s</b></div>
+        <div>RMS ANGLE ERR<b id="stRms">0.00°</b></div>
+        <div>PEAK FORCE<b id="stPeak">0.0 N</b></div>
+      </div>
+    </div>
+    <div id="tab-nn" class="ctab">
+      <div id="nnStatus">
+        <span id="trainBadge" class="hidden">Training Complete ✓</span>
+        <div id="progWrap"><div id="progBar"></div></div>
+        <span id="epLabel">deployed</span>
+      </div>
+      <div id="nnWrap"></div>
+      <div class="chartBox small"><canvas id="curveChart"></canvas></div>
+      <div id="nnDisabled" class="hidden">Select the RL controller to view live network activity.</div>
+    </div>
+  </aside>
+</main>
+
+<div id="infoOverlay" class="hidden">
+  <div id="infoCard">
+    <button id="infoClose">✕</button>
+    <h2>Inverted Pendulum Control Simulator</h2>
+    <p>Real-time comparison of three control strategies stabilizing inverted pendulums on a cart. Physics integrated with fixed-step RK4 (<code>dt = 5 ms</code>).</p>
+    <h3>Systems</h3>
+    <p><b>Single (cart-pole)</b>: state <code>[x, ẋ, θ, θ̇]</code>. Fails at |θ| &gt; 15° or |x| &gt; 2.4 m.</p>
+    <p><b>Double</b>: state <code>[x, ẋ, θ₁, θ̇₁, θ₂, θ̇₂]</code>, θ₂ measured relative to the lower pole. Dynamics derived from the Lagrangian in form <code>H(q)q̈ + C(q,q̇)q̇ + G(q) = Bu</code>. Fails at |θ₁| &gt; 0.3 rad, |θ₂| &gt; 0.5 rad or |x| &gt; 2.4 m.</p>
+    <h3>Controllers</h3>
+    <p><b>PID</b> — cascaded loops (angle inner, position outer; triple cascade θ₂→θ₁→x for the double pendulum) with anti-windup and derivative low-pass filtering.</p>
+    <p><b>LQR</b> — state feedback <code>u = −K·s</code>. K is recomputed live from your Q/R sliders by an 80-step discrete Riccati iteration on the dynamics linearized at the upright equilibrium.</p>
+    <p><b>RL</b> — a pre-trained tanh MLP policy (LQR-guided training). The "training replay" visualizes the learning process by interpolating from random to trained weights while replaying the scripted learning curve.</p>
+    <h3>Tips</h3>
+    <p>The double pendulum's stability basin is small: large same-sign initial angles exceed what ±25 N can recover — episodes fail and auto-reset. Use the Kick button or disturbance sliders to test robustness.</p>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+/*__CORE__*/
+
+// ---------- RL 사전학습 가중치 (tools/gen-rl-weights.mjs 산출물, 폐루프 검증 통과본) ----------
+const RL_WEIGHTS = null/*__WEIGHTS__*/;
+
+// ============================================================
+// 앱 상태
+// ============================================================
+const DT = 0.005;
+const deg = d => d * Math.PI / 180;
+const rad2deg = r => r * 180 / Math.PI;
+
+function makeRng(seed) {
+  let a = seed >>> 0;
+  const rnd = () => {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  let spare = null;
+  const gauss = () => {
+    if (spare !== null) { const v = spare; spare = null; return v; }
+    const u1 = Math.max(rnd(), 1e-12), u2 = rnd();
+    const r = Math.sqrt(-2 * Math.log(u1));
+    spare = r * Math.sin(2 * Math.PI * u2);
+    return r * Math.cos(2 * Math.PI * u2);
+  };
+  return { rnd, gauss };
+}
+const rng = makeRng(Date.now() & 0xffffff);
+
+// 학습곡선 (사전 스크립트): −500에서 노이즈 낀 상승, maxEp 부근 0 수렴
+function genCurve(maxEp, tau, seed) {
+  const r = makeRng(seed);
+  const out = [];
+  for (let i = 0; i <= maxEp; i++) {
+    const base = -500 * Math.exp(-i / tau);
+    const noise = (40 * Math.exp(-i / tau) + 6) * r.gauss();
+    out.push(Math.min(0, base + noise - 2));
+  }
+  return out;
+}
+
+const MANUAL_FMAX = { single: 8, double: 12 };
+
+// Manual 모드 완화 실패 기준: 폴이 실제로 넘어져야 실패 (제어기 기준 15°/0.3rad는 사람에겐 가혹)
+const MANUAL_FAIL = { th: 1.31, t1: 1.31, t2: 1.6 }; // rad (≈75°, 75°, 92°)
+function isFailedManual(sys, s) {
+  if (sys.id === 'single')
+    return Math.abs(s[2]) > MANUAL_FAIL.th || Math.abs(s[0]) > sys.failX;
+  return Math.abs(s[2]) > MANUAL_FAIL.t1 || Math.abs(s[4]) > MANUAL_FAIL.t2
+    || Math.abs(s[0]) > sys.failX;
+}
+
+const app = {
+  sysId: 'single',
+  sys: SINGLE,
+  ctl: 'pid',
+  state: [0, 0, deg(6), 0],
+  simTime: 0,
+  episode: 1,
+  lastU: 0,
+  lastF: 0,
+  lastActs: null,
+  speed: 1,
+  frozen: false,
+  freezeEnd: 0,
+  kickT: 0,
+  kickAmp: 3.0,
+  distPhase: 0,
+  manual: { keyL: false, keyR: false, dragF: 0, dragging: false, startX: 0 },
+  // 외란
+  noiseSigma: 0,
+  distAmp: 0,
+  distFreq: 1,
+  // 초기조건 (deg)
+  ic: { single: { th: 6 }, double: { t1: 3, t2: 5 } },
+  icRand: false,
+  // 컨트롤러별 상태
+  pidGains: {
+    single: JSON.parse(JSON.stringify(PID_DEFAULTS.single)),
+    double: JSON.parse(JSON.stringify(PID_DEFAULTS.double)),
+  },
+  pidState: null,
+  lqr: {
+    single: { Q: [...LQR_DEFAULTS.single.Q], R: LQR_DEFAULTS.single.R, K: null },
+    double: { Q: [...LQR_DEFAULTS.double.Q], R: LQR_DEFAULTS.double.R, K: null },
+  },
+  rl: {
+    single: { mode: 'deployed', ep: 0, maxEp: 150, domRand: false, effW: null, curve: genCurve(150, 35, 11), lastInt: -1 },
+    double: { mode: 'deployed', ep: 0, maxEp: 400, domRand: false, effW: null, curve: genCurve(400, 95, 22), lastInt: -1 },
+  },
+  // 에피소드 통계
+  stats: { sumSq: 0, n: 0, peakF: 0, cumR: 0, epStart: 0 },
+  epHistory: [],
+};
+app.lqr.single.K = computeK(SINGLE, app.lqr.single.Q, app.lqr.single.R);
+app.lqr.double.K = computeK(DOUBLE, app.lqr.double.Q, app.lqr.double.R);
+app.pidState = pidStateSingle();
+
+const $ = id => document.getElementById(id);
+
+// ============================================================
+// Three.js 씬
+// ============================================================
+const viewport = $('viewport');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+viewport.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x08091a);
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+camera.position.set(0, 1.7, 4.8);
+let camX = 0;
+
+scene.add(new THREE.AmbientLight(0x334466, 0.9));
+const dirLight = new THREE.DirectionalLight(0xffffff, 1.4);
+dirLight.position.set(3, 6, 4);
+scene.add(dirLight);
+scene.add(new THREE.HemisphereLight(0x4466aa, 0x080a18, 0.6));
+
+const grid = new THREE.GridHelper(30, 30, 0x24365e, 0x131e3a);
+grid.position.y = 0;
+scene.add(grid);
+
+function disposeGroup(g) {
+  g.traverse(o => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) {
+      (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => m.dispose());
+    }
+  });
+  scene.remove(g);
+}
+
+const CART_TOP = 0.42;
+function buildCart(group) {
+  const cart = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(0.5, 0.24, 0.3),
+    new THREE.MeshStandardMaterial({ color: 0xb8c4dd, metalness: 0.95, roughness: 0.22 }));
+  body.position.y = 0.3;
+  cart.add(body);
+  for (const dz of [-0.1, 0.1]) for (const dx of [-0.16, 0.16]) {
+    const wheel = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055, 0.055, 0.04, 20),
+      new THREE.MeshStandardMaterial({ color: 0x2a3a60, metalness: 0.7, roughness: 0.4 }));
+    wheel.rotation.x = Math.PI / 2;
+    wheel.position.set(dx, 0.14, dz);
+    cart.add(wheel);
+  }
+  group.add(cart);
+  // 레일 2개 (±3 m)
+  const railMat = new THREE.MeshStandardMaterial({ color: 0x44598c, metalness: 0.9, roughness: 0.3 });
+  for (const dz of [-0.1, 0.1]) {
+    const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 6, 12), railMat);
+    rail.rotation.z = Math.PI / 2;
+    rail.position.set(0, 0.085, dz);
+    group.add(rail);
+  }
+  // 힘 화살표
+  const arrow = new THREE.ArrowHelper(
+    new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0.3, 0.28), 0.5, 0xffc24a, 0.13, 0.09);
+  group.add(arrow);
+  return { cart, arrow };
+}
+
+function poleMesh(len, radius, color) {
+  const m = new THREE.Mesh(
+    new THREE.CylinderGeometry(radius, radius, len, 16),
+    new THREE.MeshStandardMaterial({ color, metalness: 0.6, roughness: 0.35 }));
+  m.position.y = len / 2;
+  return m;
+}
+function bobMesh(r, color) {
+  return new THREE.Mesh(
+    new THREE.SphereGeometry(r, 24, 18),
+    new THREE.MeshStandardMaterial({
+      color, emissive: color, emissiveIntensity: 1.4, metalness: 0.3, roughness: 0.4,
+    }));
+}
+
+function makeTrail(hexColor) {
+  const N = 80;
+  const pos = new Float32Array(N * 3);
+  const col = new Float32Array(N * 3);
+  const c = new THREE.Color(hexColor);
+  for (let i = 0; i < N; i++) {
+    const f = Math.pow(i / (N - 1), 1.6); // 오래된 점일수록 어둡게
+    col[i * 3] = c.r * f; col[i * 3 + 1] = c.g * f; col[i * 3 + 2] = c.b * f;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const line = new THREE.Line(geo, new THREE.LineBasicMaterial({
+    vertexColors: true, transparent: true, opacity: 0.9,
+  }));
+  line.frustumCulled = false;
+  return {
+    line,
+    push(v) {
+      pos.copyWithin(0, 3);
+      pos[(N - 1) * 3] = v.x; pos[(N - 1) * 3 + 1] = v.y; pos[(N - 1) * 3 + 2] = v.z;
+      geo.attributes.position.needsUpdate = true;
+    },
+    fill(v) {
+      for (let i = 0; i < N; i++) { pos[i * 3] = v.x; pos[i * 3 + 1] = v.y; pos[i * 3 + 2] = v.z; }
+      geo.attributes.position.needsUpdate = true;
+    },
+  };
+}
+
+function updateArrow(arrow, F) {
+  const a = Math.abs(F);
+  if (a < 0.15) { arrow.visible = false; return; }
+  arrow.visible = true;
+  arrow.setDirection(new THREE.Vector3(Math.sign(F), 0, 0));
+  arrow.setLength(0.12 + Math.min(a / 12, 1.4), 0.13, 0.09);
+}
+
+function buildSingleScene() {
+  const group = new THREE.Group();
+  const { cart, arrow } = buildCart(group);
+  const pivot = new THREE.Group();
+  pivot.position.y = CART_TOP;
+  pivot.add(poleMesh(2 * SINGLE.L, 0.024, 0x8fb4ff));
+  const bob = bobMesh(0.075, 0x00d4ff);
+  bob.position.y = 2 * SINGLE.L;
+  pivot.add(bob);
+  cart.add(pivot);
+  scene.add(group);
+  return {
+    update(s, F) {
+      cart.position.x = s[0];
+      pivot.rotation.z = -s[2];
+      arrow.position.x = s[0];
+      updateArrow(arrow, F);
+    },
+    reset() {},
+    dispose() { disposeGroup(group); },
+  };
+}
+
+function buildDoubleScene() {
+  const group = new THREE.Group();
+  const { cart, arrow } = buildCart(group);
+  const pivot1 = new THREE.Group();
+  pivot1.position.y = CART_TOP;
+  pivot1.add(poleMesh(2 * DOUBLE.L1, 0.024, 0x8fb4ff));
+  const joint = bobMesh(0.055, 0xff9500);
+  joint.position.y = 2 * DOUBLE.L1;
+  pivot1.add(joint);
+  const pivot2 = new THREE.Group();
+  pivot2.position.y = 2 * DOUBLE.L1;
+  pivot2.add(poleMesh(2 * DOUBLE.L2, 0.02, 0xc09aff));
+  const bob2 = bobMesh(0.065, 0xff3cac);
+  bob2.position.y = 2 * DOUBLE.L2;
+  pivot2.add(bob2);
+  pivot1.add(pivot2);
+  cart.add(pivot1);
+  const trail1 = makeTrail(0xff9500);
+  const trail2 = makeTrail(0xff3cac);
+  group.add(trail1.line, trail2.line);
+  scene.add(group);
+  const v1 = new THREE.Vector3(), v2 = new THREE.Vector3();
+  let frame = 0;
+  return {
+    update(s, F) {
+      cart.position.x = s[0];
+      pivot1.rotation.z = -s[2];
+      pivot2.rotation.z = -s[4]; // 상대각 — 부모 회전과 합성
+      arrow.position.x = s[0];
+      updateArrow(arrow, F);
+      if ((frame++ & 1) === 0) {
+        joint.getWorldPosition(v1); trail1.push(v1);
+        bob2.getWorldPosition(v2); trail2.push(v2);
+      }
+    },
+    reset() {
+      scene.updateMatrixWorld();
+      joint.getWorldPosition(v1); trail1.fill(v1);
+      bob2.getWorldPosition(v2); trail2.fill(v2);
+    },
+    dispose() { disposeGroup(group); },
+  };
+}
+
+let sceneApi = null;
+
+function resize() {
+  const w = viewport.clientWidth, h = viewport.clientHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+
+// ============================================================
+// Chart.js
+// ============================================================
+Chart.defaults.color = '#8fa0cc';
+Chart.defaults.borderColor = 'rgba(42, 64, 112, 0.35)';
+Chart.defaults.font.family = "'Segoe UI', system-ui, sans-serif";
+Chart.defaults.font.size = 10;
+Chart.defaults.animation = false;
+
+const charts = {};
+const CHART_WINDOW = 10;
+const MAX_PTS = 600;
+
+function lineScaleX() {
+  return { type: 'linear', min: 0, max: CHART_WINDOW, ticks: { maxTicksLimit: 6, callback: v => v.toFixed(0) }, grid: { drawTicks: false } };
+}
+
+function buildStateCharts() {
+  const isS = app.sysId === 'single';
+  const dsets = [
+    { label: isS ? 'θ (deg)' : 'θ₁ (deg)', data: [], borderColor: '#00d4ff', borderWidth: 1.5, pointRadius: 0, yAxisID: 'y1' },
+  ];
+  if (!isS) dsets.push({ label: 'θ₂ (deg)', data: [], borderColor: '#ffd24a', borderWidth: 1.5, pointRadius: 0, yAxisID: 'y2' });
+  dsets.push({ label: 'x (m)', data: [], borderColor: '#00ff88', borderWidth: 1.5, pointRadius: 0, yAxisID: 'yx' });
+  const scales = {
+    x: lineScaleX(),
+    y1: { position: 'left', suggestedMin: -18, suggestedMax: 18, ticks: { color: '#00d4ff' }, title: { display: true, text: isS ? 'θ°' : 'θ₁°', color: '#00d4ff' } },
+    yx: { position: 'right', suggestedMin: -2.5, suggestedMax: 2.5, ticks: { color: '#00ff88' }, grid: { drawOnChartArea: false }, title: { display: true, text: 'x m', color: '#00ff88' } },
+  };
+  if (!isS) scales.y2 = { position: 'left', suggestedMin: -30, suggestedMax: 30, ticks: { color: '#ffd24a' }, grid: { drawOnChartArea: false }, title: { display: true, text: 'θ₂°', color: '#ffd24a' } };
+  charts.state = new Chart($('stateChart'), {
+    type: 'line',
+    data: { datasets: dsets },
+    options: {
+      responsive: true, maintainAspectRatio: false, parsing: false, normalized: true,
+      scales, plugins: { legend: { labels: { boxWidth: 14, boxHeight: 2 } } },
+    },
+  });
+  const fmax = app.sys.fmax;
+  charts.force = new Chart($('forceChart'), {
+    type: 'line',
+    data: { datasets: [
+      { label: 'u (N)', data: [], borderColor: '#ff6b6b', borderWidth: 1.5, pointRadius: 0 },
+      { label: `+${fmax} N`, data: [], borderColor: 'rgba(255,107,107,0.45)', borderDash: [6, 5], borderWidth: 1, pointRadius: 0 },
+      { label: `−${fmax} N`, data: [], borderColor: 'rgba(255,107,107,0.45)', borderDash: [6, 5], borderWidth: 1, pointRadius: 0 },
+    ] },
+    options: {
+      responsive: true, maintainAspectRatio: false, parsing: false, normalized: true,
+      scales: { x: lineScaleX(), y: { suggestedMin: -fmax * 1.2, suggestedMax: fmax * 1.2 } },
+      plugins: { legend: { labels: { boxWidth: 14, boxHeight: 2, filter: i => i.datasetIndex === 0 } } },
+    },
+  });
+}
+
+function phaseChart(canvas, label, color, aMax) {
+  return new Chart(canvas, {
+    type: 'scatter',
+    data: { datasets: [
+      { label: 'x0', data: [{ x: -aMax, y: 0 }, { x: aMax, y: 0 }], showLine: true, borderColor: 'rgba(140,160,210,0.3)', borderWidth: 1, pointRadius: 0 },
+      { label: 'y0', data: [{ x: 0, y: -4 }, { x: 0, y: 4 }], showLine: true, borderColor: 'rgba(140,160,210,0.3)', borderWidth: 1, pointRadius: 0 },
+      { label, data: [], backgroundColor: [], pointRadius: 1.8 },
+    ] },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      scales: {
+        x: { min: -aMax, max: aMax, title: { display: true, text: label.split(' ')[0] + ' (rad)' } },
+        y: { min: -4, max: 4, title: { display: true, text: label.split(' ')[0] + '̇ (rad/s)' } },
+      },
+      plugins: { legend: { display: false }, tooltip: { enabled: false } },
+    },
+  });
+}
+
+function buildPhaseCharts() {
+  const isS = app.sysId === 'single';
+  $('phase2Box').classList.toggle('hidden', isS);
+  charts.phase1 = phaseChart($('phase1Chart'), isS ? 'θ phase' : 'θ₁ phase', '#00d4ff', isS ? 0.32 : 0.36);
+  if (!isS) charts.phase2 = phaseChart($('phase2Chart'), 'θ₂ phase', '#ffd24a', 0.6);
+}
+
+function buildPerfChart() {
+  charts.ep = new Chart($('epChart'), {
+    type: 'bar',
+    data: { labels: [], datasets: [{ label: 'cumulative reward / episode', data: [], backgroundColor: 'rgba(0,212,255,0.55)', borderColor: '#00d4ff', borderWidth: 1 }] },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      scales: { y: { suggestedMax: 0 } },
+      plugins: { legend: { labels: { boxWidth: 14 } } },
+    },
+  });
+}
+
+function buildCurveChart() {
+  const rl = app.rl[app.sysId];
+  charts.curve = new Chart($('curveChart'), {
+    type: 'line',
+    data: { datasets: [{ label: 'episode reward', data: [], borderColor: '#ff6b6b', backgroundColor: 'rgba(255,107,107,0.12)', borderWidth: 1.2, pointRadius: 0, fill: true }] },
+    options: {
+      responsive: true, maintainAspectRatio: false, parsing: false, normalized: true,
+      scales: {
+        x: { type: 'linear', min: 0, max: rl.maxEp, title: { display: true, text: 'episode' } },
+        y: { min: -560, max: 40 },
+      },
+      plugins: { legend: { labels: { boxWidth: 14, boxHeight: 2 } } },
+    },
+  });
+  syncCurveChart(true);
+}
+
+function syncCurveChart(force) {
+  const rl = app.rl[app.sysId];
+  const upto = rl.mode === 'deployed' && rl.ep === 0 ? rl.maxEp : Math.floor(rl.ep);
+  const ds = charts.curve.data.datasets[0].data;
+  if (!force && ds.length === upto + 1) return;
+  ds.length = 0;
+  for (let i = 0; i <= upto && i < rl.curve.length; i++) ds.push({ x: i, y: rl.curve[i] });
+  charts.curve.update('none');
+}
+
+function destroyCharts() {
+  for (const k of Object.keys(charts)) { charts[k]?.destroy(); delete charts[k]; }
+}
+
+function pushState(t, s, u) {
+  const isS = app.sysId === 'single';
+  const sd = charts.state.data.datasets;
+  sd[0].data.push({ x: t, y: rad2deg(s[2]) });
+  if (!isS) sd[1].data.push({ x: t, y: rad2deg(s[4]) });
+  sd[isS ? 1 : 2].data.push({ x: t, y: s[0] });
+  const fd = charts.force.data.datasets;
+  fd[0].data.push({ x: t, y: u });
+  fd[1].data.push({ x: t, y: app.sys.fmax });
+  fd[2].data.push({ x: t, y: -app.sys.fmax });
+  const cut = t - CHART_WINDOW;
+  for (const d of [...sd, ...fd]) {
+    while (d.data.length > MAX_PTS || (d.data.length && d.data[0].x < cut)) d.data.shift();
+  }
+}
+
+function pushPhase(s) {
+  const isS = app.sysId === 'single';
+  const p1 = charts.phase1.data.datasets[2];
+  p1.data.push({ x: s[2], y: s[3] });
+  if (p1.data.length > MAX_PTS) p1.data.shift();
+  if (!isS && charts.phase2) {
+    const p2 = charts.phase2.data.datasets[2];
+    p2.data.push({ x: s[4], y: s[5] });
+    if (p2.data.length > MAX_PTS) p2.data.shift();
+  }
+}
+
+function recolorPhase(chart, rgb) {
+  const ds = chart.data.datasets[2];
+  const n = ds.data.length;
+  const cols = ds.backgroundColor;
+  cols.length = n;
+  for (let i = 0; i < n; i++) cols[i] = `rgba(${rgb},${(0.08 + 0.92 * i / Math.max(n - 1, 1)).toFixed(2)})`;
+}
+
+// ============================================================
+// 신경망 SVG
+// ============================================================
+const SVG_NS = 'http://www.w3.org/2000/svg';
+let nnNodes = null;
+
+function buildNN() {
+  const wrap = $('nnWrap');
+  wrap.innerHTML = '';
+  nnNodes = null;
+  app.lastActs = null; // 시스템 전환 시 차원 불일치 방지
+  if (app.ctl !== 'rl') {
+    $('nnDisabled').classList.remove('hidden');
+    wrap.classList.add('hidden');
+    return;
+  }
+  $('nnDisabled').classList.add('hidden');
+  wrap.classList.remove('hidden');
+  const sys = app.sys;
+  const W = RL_WEIGHTS[app.sysId].trained;
+  const labels = app.sysId === 'single'
+    ? ['x', 'ẋ', 'θ', 'θ̇'] : ['x', 'ẋ', 'θ₁', 'θ̇₁', 'θ₂', 'θ̇₂'];
+  const sizes = [sys.n, W.layers[0].W.length, W.layers[1].W.length, 1];
+  const H = 460, Wd = 560;
+  const xs = [70, 230, 380, 520];
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${Wd} ${H}`);
+  const ys = sizes.map(nN => {
+    const pad = nN > 8 ? 14 : 60;
+    const span = H - pad * 2;
+    return Array.from({ length: nN }, (_, i) => nN === 1 ? H / 2 : pad + span * i / (nN - 1));
+  });
+  // 엣지 (정적, |w| ∝ 불투명도)
+  const eg = document.createElementNS(SVG_NS, 'g');
+  for (let l = 0; l < 3; l++) {
+    const Wm = W.layers[l].W;
+    let sum = 0, cnt = 0;
+    for (const row of Wm) for (const v of row) { sum += Math.abs(v); cnt++; }
+    const scale = 1 / (4 * (sum / cnt));
+    for (let i = 0; i < Wm.length; i++) {
+      for (let j = 0; j < Wm[i].length; j++) {
+        const op = Math.min(Math.abs(Wm[i][j]) * scale, 0.8);
+        if (op < 0.06) continue;
+        const ln = document.createElementNS(SVG_NS, 'line');
+        ln.setAttribute('x1', xs[l]); ln.setAttribute('y1', ys[l][j]);
+        ln.setAttribute('x2', xs[l + 1]); ln.setAttribute('y2', ys[l + 1][i]);
+        ln.setAttribute('stroke', Wm[i][j] >= 0 ? '#5588cc' : '#cc5577');
+        ln.setAttribute('stroke-opacity', op.toFixed(2));
+        ln.setAttribute('stroke-width', '0.7');
+        eg.appendChild(ln);
+      }
+    }
+  }
+  svg.appendChild(eg);
+  // 노드
+  nnNodes = [];
+  const rs = sizes.map(nN => nN <= 8 ? 9 : nN <= 32 ? 5 : 3.1);
+  for (let l = 0; l < 4; l++) {
+    const layer = [];
+    for (let i = 0; i < sizes[l]; i++) {
+      const c = document.createElementNS(SVG_NS, 'circle');
+      c.setAttribute('cx', xs[l]); c.setAttribute('cy', ys[l][i]);
+      c.setAttribute('r', rs[l]);
+      c.setAttribute('fill', '#788294');
+      c.setAttribute('stroke', '#0a1228'); c.setAttribute('stroke-width', '0.6');
+      svg.appendChild(c);
+      layer.push(c);
+    }
+    nnNodes.push(layer);
+  }
+  // 입출력 라벨
+  labels.forEach((t, i) => {
+    const tx = document.createElementNS(SVG_NS, 'text');
+    tx.setAttribute('x', xs[0] - 18); tx.setAttribute('y', ys[0][i] + 4);
+    tx.setAttribute('fill', '#aab8e0'); tx.setAttribute('font-size', '13');
+    tx.setAttribute('text-anchor', 'end');
+    tx.textContent = t;
+    svg.appendChild(tx);
+  });
+  const ot = document.createElementNS(SVG_NS, 'text');
+  ot.setAttribute('x', xs[3] + 14); ot.setAttribute('y', H / 2 + 4);
+  ot.setAttribute('fill', '#aab8e0'); ot.setAttribute('font-size', '13');
+  ot.textContent = 'u';
+  svg.appendChild(ot);
+  wrap.appendChild(svg);
+}
+
+// 활성값 → 색: 파랑(−1) → 회색(0) → 빨강(+1)
+function actColor(v) {
+  const t = Math.max(-1, Math.min(1, v));
+  const lerp = (a, b, f) => Math.round(a + (b - a) * f);
+  let r, g, b;
+  if (t < 0) { const f = -t; r = lerp(120, 64, f); g = lerp(128, 122, f); b = lerp(140, 246, f); }
+  else { const f = t; r = lerp(120, 248, f); g = lerp(128, 84, f); b = lerp(140, 84, f); }
+  return `rgb(${r},${g},${b})`;
+}
+
+function updateNN() {
+  if (!nnNodes || !app.lastActs) return;
+  const acts = app.lastActs;
+  for (let l = 0; l < 4; l++) {
+    const vals = acts[l];
+    const nodes = nnNodes[l];
+    for (let i = 0; i < nodes.length; i++) {
+      let v = vals[i];
+      if (l === 3) v = v / app.sys.fmax; // 출력은 포화 한계로 정규화
+      nodes[i].setAttribute('fill', actColor(v));
+    }
+  }
+}
+
+// ============================================================
+// 좌측 패널 UI
+// ============================================================
+function el(tag, attrs = {}, html = '') {
+  const e = document.createElement(tag);
+  Object.assign(e, attrs);
+  if (html) e.innerHTML = html;
+  return e;
+}
+
+function slider(parent, { label, min, max, step, value, fmt, oninput }) {
+  const row = el('div', { className: 'row' });
+  row.appendChild(el('label', {}, label));
+  const inp = el('input');
+  inp.type = 'range'; inp.min = min; inp.max = max; inp.step = step; inp.value = value;
+  const val = el('span', { className: 'val num' }, fmt(value));
+  inp.addEventListener('input', () => {
+    const v = parseFloat(inp.value);
+    val.textContent = fmt(v);
+    oninput(v);
+  });
+  row.appendChild(inp);
+  row.appendChild(val);
+  parent.appendChild(row);
+  return inp;
+}
+
+const fmt2 = v => (+v).toFixed(2);
+const fmt3 = v => (+v).toFixed(3);
+
+function buildParamBox() {
+  const box = $('paramBox');
+  box.innerHTML = '';
+  if (app.ctl === 'pid') buildPidParams(box);
+  else if (app.ctl === 'lqr') buildLqrParams(box);
+  else if (app.ctl === 'rl') buildRlParams(box);
+  else buildManualParams(box);
+}
+
+function buildManualParams(box) {
+  const fm = MANUAL_FMAX[app.sysId];
+  box.appendChild(el('div', { className: 'hintText' },
+    `Manual control active — you are the controller.<br>` +
+    `<b>← / →</b> arrow keys: constant ±${fm} N<br>` +
+    `<b>Click &amp; drag</b> on the canvas: force ∝ horizontal drag (0.15 N/px, clamped ±${fm} N)<br>` +
+    `Relaxed fail limits: pole counts as dropped only past ≈75°`));
+}
+
+function buildPidParams(box) {
+  const gains = app.pidGains[app.sysId];
+  const groups = app.sysId === 'single'
+    ? [['th', 'θ loop (inner)'], ['x', 'x loop (outer)']]
+    : [['t2', 'θ₂ loop'], ['t1', 'θ₁ loop'], ['x', 'x loop (outer)']];
+  const defs = PID_DEFAULTS[app.sysId];
+  for (const [key, title] of groups) {
+    box.appendChild(el('div', { className: 'grpTitle' }, title));
+    for (const g of ['kp', 'ki', 'kd']) {
+      const d = defs[key][g];
+      slider(box, {
+        label: g.replace('k', 'K').replace('p', 'p').replace('i', 'i'),
+        min: d * 0.5, max: d * 1.5, step: d / 100 || 0.001, value: gains[key][g],
+        fmt: fmt2,
+        oninput: v => { gains[key][g] = v; },
+      });
+    }
+  }
+}
+
+function buildLqrParams(box) {
+  const lqr = app.lqr[app.sysId];
+  const names = app.sysId === 'single'
+    ? ['x', 'ẋ', 'θ', 'θ̇'] : ['x', 'ẋ', 'θ₁', 'θ̇₁', 'θ₂', 'θ̇₂'];
+  const defs = LQR_DEFAULTS[app.sysId];
+  box.appendChild(el('div', { className: 'grpTitle' }, 'Q diagonal'));
+  const recompute = () => {
+    lqr.K = computeK(app.sys, lqr.Q, lqr.R);
+    showK();
+  };
+  names.forEach((nm, i) => {
+    const d = defs.Q[i];
+    slider(box, {
+      label: `Q[${nm}]`, min: d * 0.05, max: d * 4, step: d / 50, value: lqr.Q[i],
+      fmt: fmt2,
+      oninput: v => { lqr.Q[i] = v; recompute(); },
+    });
+  });
+  box.appendChild(el('div', { className: 'grpTitle' }, 'R (log scale)'));
+  slider(box, {
+    label: 'R', min: -4, max: -1, step: 0.05, value: Math.log10(lqr.R),
+    fmt: v => (10 ** v).toExponential(1),
+    oninput: v => { lqr.R = 10 ** v; recompute(); },
+  });
+  box.appendChild(el('div', { className: 'grpTitle' }, 'K (live, 80-step Riccati)'));
+  box.appendChild(el('div', { id: 'kVec' }));
+  showK();
+}
+
+function showK() {
+  const kv = $('kVec');
+  if (kv) kv.textContent = 'K = [' + app.lqr[app.sysId].K.map(v => v.toFixed(2)).join(', ') + ']';
+}
+
+function buildRlParams(box) {
+  const rl = app.rl[app.sysId];
+  const btn = el('button', { className: 'btn accent', id: 'trainBtn' },
+    rl.mode === 'training' ? '⏹ Training…' : (rl.ep > 0 ? '↻ Restart Training Replay' : '▶ Start Training Replay'));
+  btn.addEventListener('click', startTraining);
+  box.appendChild(btn);
+  const lab = el('label', { className: 'checkRow' });
+  const cb = el('input'); cb.type = 'checkbox'; cb.checked = rl.domRand;
+  cb.addEventListener('change', () => { rl.domRand = cb.checked; });
+  lab.appendChild(cb);
+  lab.appendChild(document.createTextNode(' Domain randomization (±8% weight noise)'));
+  box.appendChild(lab);
+  box.appendChild(el('div', { id: 'rlStatusLine' }));
+  box.appendChild(el('div', { className: 'grpTitle' },
+    `network ${app.sys.n} → ${app.sysId === 'single' ? '32 → 32' : '64 → 64'} → 1 (tanh)`));
+  updateRlStatus();
+}
+
+function updateRlStatus() {
+  const rl = app.rl[app.sysId];
+  const line = $('rlStatusLine');
+  if (line) {
+    line.innerHTML = rl.mode === 'training'
+      ? `Training replay: episode <b>${Math.floor(rl.ep)}</b> / ${rl.maxEp}`
+      : `Mode: <b>Deployed</b> — pre-trained policy active`;
+  }
+  const btn = $('trainBtn');
+  if (btn) btn.textContent = rl.mode === 'training' ? '⏹ Training…' : (rl.ep > 0 ? '↻ Restart Training Replay' : '▶ Start Training Replay');
+  // NN 탭 헤더
+  $('progBar').style.width = (rl.mode === 'training' ? (100 * rl.ep / rl.maxEp) : (rl.ep > 0 || rl.mode === 'deployed' ? 100 : 0)) + '%';
+  $('epLabel').textContent = rl.mode === 'training'
+    ? `ep ${Math.floor(rl.ep)} / ${rl.maxEp}` : 'deployed';
+  $('trainBadge').classList.toggle('hidden', !(app.ctl === 'rl' && rl.mode === 'deployed' && rl.ep >= rl.maxEp));
+}
+
+function startTraining() {
+  const rl = app.rl[app.sysId];
+  rl.mode = 'training';
+  rl.ep = 0;
+  rl.lastInt = -1;
+  rl.effW = RL_WEIGHTS[app.sysId].random;
+  resetEpisode(false);
+  buildParamBox();
+  syncCurveChart(true);
+}
+
+function trainTick(dtReal) {
+  const rl = app.rl[app.sysId];
+  if (rl.mode !== 'training' || app.ctl !== 'rl') return;
+  const dur = app.sysId === 'single' ? 24 : 30; // 리플레이 총 길이(초)
+  rl.ep = Math.min(rl.ep + rl.maxEp / dur * dtReal, rl.maxEp);
+  const epInt = Math.floor(rl.ep);
+  if (epInt !== rl.lastInt) {
+    rl.lastInt = epInt;
+    const t = rl.ep / rl.maxEp;
+    let w = lerpWeights(RL_WEIGHTS[app.sysId].random, RL_WEIGHTS[app.sysId].trained, t);
+    if (rl.domRand && rl.ep < rl.maxEp) {
+      w = {
+        layers: w.layers.map(l => ({
+          act: l.act,
+          W: l.W.map(r => r.map(v => v * (1 + 0.08 * rng.gauss()))),
+          b: l.b.map(v => v * (1 + 0.08 * rng.gauss())),
+        })),
+      };
+    }
+    rl.effW = w;
+    syncCurveChart(false);
+    updateRlStatus();
+  }
+  if (rl.ep >= rl.maxEp) {
+    rl.mode = 'deployed';
+    rl.effW = null;
+    buildParamBox();
+    syncCurveChart(true);
+    updateRlStatus();
+  }
+}
+
+function buildDistBox() {
+  const box = $('distBox');
+  box.innerHTML = '';
+  slider(box, { label: 'Obs noise σ', min: 0, max: 0.05, step: 0.001, value: app.noiseSigma, fmt: fmt3, oninput: v => { app.noiseSigma = v; } });
+  slider(box, { label: 'Dist amp', min: 0, max: 2, step: 0.05, value: app.distAmp, fmt: v => fmt2(v) + ' N', oninput: v => { app.distAmp = v; } });
+  slider(box, { label: 'Dist freq', min: 0.1, max: 5, step: 0.1, value: app.distFreq, fmt: v => fmt2(v) + ' Hz', oninput: v => { app.distFreq = v; } });
+  slider(box, { label: 'Kick Strength', min: 0.5, max: 10, step: 0.5, value: app.kickAmp, fmt: v => (+v).toFixed(1) + ' Nm', oninput: v => { app.kickAmp = v; } });
+}
+
+function buildICBox() {
+  const box = $('icBox');
+  box.innerHTML = '';
+  if (app.sysId === 'single') {
+    slider(box, { label: 'θ₀', min: -12, max: 12, step: 0.5, value: app.ic.single.th, fmt: v => fmt2(v) + '°', oninput: v => { app.ic.single.th = v; } });
+  } else {
+    slider(box, { label: 'θ₁₀', min: -10, max: 10, step: 0.5, value: app.ic.double.t1, fmt: v => fmt2(v) + '°', oninput: v => { app.ic.double.t1 = v; } });
+    slider(box, { label: 'θ₂₀', min: -15, max: 15, step: 0.5, value: app.ic.double.t2, fmt: v => fmt2(v) + '°', oninput: v => { app.ic.double.t2 = v; } });
+  }
+}
+
+function buildSpeedRadios() {
+  const box = $('speedRadios');
+  box.innerHTML = '';
+  for (const s of [0.25, 0.5, 1, 2, 5]) {
+    const lab = el('label');
+    const inp = el('input');
+    inp.type = 'radio'; inp.name = 'speed'; inp.value = s; inp.checked = s === app.speed;
+    inp.addEventListener('change', () => { app.speed = s; });
+    lab.appendChild(inp);
+    lab.appendChild(el('span', {}, s + '×'));
+    box.appendChild(lab);
+  }
+}
+
+function buildEquations() {
+  $('eqBox').textContent = app.sysId === 'single'
+    ? 'θ̈ = [g·sinθ − cosθ·(F+mLθ̇²sinθ)/Mₜ]\n    / [L(4/3 − m·cos²θ/Mₜ)]\n\nẍ = [F + mL(θ̇²sinθ − θ̈cosθ)] / Mₜ\n\nM=1.0  m=0.1  L=0.5  g=9.81'
+    : 'H(q)q̈ = Bu − C(q,q̇)q̇ − G(q)\n\nq = [x, θ₁, θ₂]ᵀ\nθ₂: relative to lower pole\n\nM=1.0  m₁=0.1  L₁=0.4\nm₂=0.05  L₂=0.3  g=9.81';
+  $('sysIndicator').innerHTML = app.sysId === 'single'
+    ? 'Active: <b>Single inverted pendulum</b> (cart-pole)<br>state [x, ẋ, θ, θ̇] · fail |θ|>15°, |x|>2.4 m'
+    : 'Active: <b>Double inverted pendulum</b><br>state [x, ẋ, θ₁, θ̇₁, θ₂, θ̇₂] · fail |θ₁|>0.3, |θ₂|>0.5 rad';
+}
+
+function updateBadges() {
+  const sb = $('sysBadge');
+  sb.textContent = app.sysId === 'single' ? 'SINGLE' : 'DOUBLE';
+  sb.classList.toggle('double', app.sysId === 'double');
+  $('ctlBadge').textContent = app.ctl.toUpperCase();
+  document.body.dataset.ctl = app.ctl;
+  const manual = app.ctl === 'manual';
+  $('manualHud').classList.toggle('hidden', !manual);
+  $('perfNA').classList.toggle('hidden', !manual);
+}
+
+function updateManualHud() {
+  let F = manualForce(); // 프리즈 중에도 현재 입력을 즉시 반영
+  if (Math.abs(F) < 0.05) F = 0;
+  const fm = MANUAL_FMAX[app.sysId];
+  const pct = Math.min(Math.abs(F) / fm, 1) * 50;
+  const bar = $('mhBar');
+  bar.style.width = pct + '%';
+  bar.style.left = F >= 0 ? '50%' : (50 - pct) + '%';
+  $('mhLabel').textContent =
+    (F < 0 ? '← ' : '') + 'Force: ' + F.toFixed(1) + ' N' + (F > 0 ? ' →' : '');
+}
+
+// ============================================================
+// 시뮬레이션
+// ============================================================
+function initialState() {
+  if (app.sysId === 'single') {
+    let th = deg(app.ic.single.th);
+    if (app.icRand) th = deg((rng.rnd() * 2 - 1) * 12);
+    const rl = app.rl.single;
+    if (app.ctl === 'rl' && rl.mode === 'training') th = deg((rng.rnd() * 2 - 1) * 9);
+    return [0, 0, th, 0];
+  }
+  let t1 = deg(app.ic.double.t1), t2 = deg(app.ic.double.t2);
+  if (app.icRand) { t1 = deg((rng.rnd() * 2 - 1) * 10); t2 = deg((rng.rnd() * 2 - 1) * 15); }
+  const rl = app.rl.double;
+  if (app.ctl === 'rl' && rl.mode === 'training') { t1 = deg((rng.rnd() * 2 - 1) * 5); t2 = deg((rng.rnd() * 2 - 1) * 8); }
+  return [0, 0, t1, 0, t2, 0];
+}
+
+function resetEpisode(bumpCounter = true) {
+  if (bumpCounter) app.episode++;
+  app.state = initialState();
+  app.pidState = app.sysId === 'single' ? pidStateSingle() : pidStateDouble();
+  app.kickT = 0;
+  app.lastU = 0; app.lastF = 0;
+  app.stats = { sumSq: 0, n: 0, peakF: 0, cumR: 0, epStart: app.simTime };
+  app.frozen = false;
+  $('vpOverlay').classList.add('hidden');
+  if (charts.phase1) {
+    charts.phase1.data.datasets[2].data.length = 0;
+    if (charts.phase2) charts.phase2.data.datasets[2].data.length = 0;
+  }
+  sceneApi?.update(app.state, 0); // 트레일 채우기 전에 새 상태로 변환 갱신
+  sceneApi?.reset();
+  $('mEp').textContent = app.episode;
+}
+
+function endEpisode(reason) {
+  const rl = app.rl[app.sysId];
+  const training = app.ctl === 'rl' && rl.mode === 'training';
+  if (app.ctl !== 'manual') {
+    app.epHistory.push({ ep: app.episode, r: app.stats.cumR });
+    if (app.epHistory.length > 10) app.epHistory.shift();
+    if (charts.ep) {
+      charts.ep.data.labels = app.epHistory.map(h => 'ep' + h.ep);
+      charts.ep.data.datasets[0].data = app.epHistory.map(h => h.r);
+      charts.ep.update('none');
+    }
+  }
+  app.frozen = true;
+  const wait = training ? 350 : 1500;
+  app.freezeEnd = performance.now() + wait;
+  if (!training) {
+    $('vpOverlay').classList.remove('hidden');
+    $('vpMsg').innerHTML = `${reason}<small>auto-reset…</small>`;
+  }
+}
+
+function manualForce() {
+  const fm = MANUAL_FMAX[app.sysId];
+  const m = app.manual;
+  const keyDir = (m.keyR ? 1 : 0) - (m.keyL ? 1 : 0);
+  return clamp(keyDir * fm + m.dragF, -fm, fm);
+}
+
+function computeControl(obs) {
+  if (app.ctl === 'manual') return manualForce();
+  if (app.ctl === 'pid') {
+    return app.sysId === 'single'
+      ? pidForceSingle(app.pidState, app.pidGains.single, obs, DT, app.sys.fmax)
+      : pidForceDouble(app.pidState, app.pidGains.double, obs, DT, app.sys.fmax);
+  }
+  if (app.ctl === 'lqr') return lqrForce(app.lqr[app.sysId].K, obs, app.sys.fmax);
+  const rl = app.rl[app.sysId];
+  const w = rl.mode === 'training' && rl.effW ? rl.effW : RL_WEIGHTS[app.sysId].trained;
+  const res = nnForce(w, app.sys, obs);
+  app.lastActs = res.acts;
+  return res.u;
+}
+
+function stepSim() {
+  const sys = app.sys;
+  const deriv = app.sysId === 'single' ? derivSingle : derivDouble;
+  let obs = app.state;
+  if (app.noiseSigma > 0) obs = app.state.map(v => v + rng.gauss() * app.noiseSigma);
+  const u = computeControl(obs);
+  app.lastU = u;
+  // 외란 (제어기 출력과 별도 합산)
+  app.distPhase += (rng.rnd() - 0.5) * 0.06;
+  const Fd = app.distAmp > 0 ? app.distAmp * Math.sin(2 * Math.PI * app.distFreq * app.simTime + app.distPhase) : 0;
+  const kick = app.kickT > 0 ? app.kickAmp : 0;
+  if (app.kickT > 0) app.kickT -= DT;
+  app.state = rk4(deriv, sys, app.state, u + Fd, DT, kick);
+  app.lastF = u + Fd;
+  app.simTime += DT;
+  // 통계
+  const angSq = app.sysId === 'single'
+    ? app.state[2] ** 2
+    : app.state[2] ** 2 + app.state[4] ** 2;
+  app.stats.sumSq += angSq; app.stats.n++;
+  app.stats.peakF = Math.max(app.stats.peakF, Math.abs(app.lastF));
+  if (app.ctl !== 'manual') { // Manual 모드는 보상 계산 없음
+    app.lastR = reward(sys, app.state, u);
+    app.stats.cumR += app.lastR * DT;
+  }
+  // 실패/발산 가드
+  if (app.state.some(v => !Number.isFinite(v))) { endEpisode('Numerical divergence (NaN)'); return; }
+  const failed = app.ctl === 'manual' ? isFailedManual(sys, app.state) : isFailed(sys, app.state);
+  if (failed) endEpisode('EPISODE FAILED — pole dropped');
+}
+
+// ============================================================
+// 메인 루프
+// ============================================================
+let acc = 0, lastT = performance.now(), frameNo = 0;
+let fpsCount = 0, fpsLast = performance.now();
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dtReal = Math.min((now - lastT) / 1000, 0.1);
+  lastT = now;
+  frameNo++;
+  // FPS
+  fpsCount++;
+  if (now - fpsLast > 500) {
+    $('mFps').textContent = Math.round(fpsCount * 1000 / (now - fpsLast));
+    fpsCount = 0; fpsLast = now;
+  }
+  trainTick(dtReal);
+  if (app.frozen) {
+    if (now >= app.freezeEnd) resetEpisode(true);
+    else if (!$('vpOverlay').classList.contains('hidden')) {
+      const left = (app.freezeEnd - now) / 1000;
+      $('vpMsg').querySelector('small').textContent = `auto-reset in ${left.toFixed(1)} s`;
+    }
+  } else {
+    acc = Math.min(acc + dtReal * app.speed, 0.25);
+    while (acc >= DT && !app.frozen) { stepSim(); acc -= DT; }
+  }
+  // 씬
+  sceneApi.update(app.state, app.lastF);
+  camX += (app.state[0] * 0.7 - camX) * 0.06;
+  camera.position.x = camX;
+  camera.lookAt(camX * 0.85, 0.65, 0);
+  renderer.render(scene, camera);
+  // 차트/표시 (스로틀)
+  if (!app.frozen) {
+    pushState(app.simTime, app.state, app.lastU);
+    if ((frameNo & 1) === 0) pushPhase(app.state);
+  }
+  if (frameNo % 6 === 0) {
+    const xs = charts.state.options.scales.x;
+    const xMax = Math.max(app.simTime, CHART_WINDOW);
+    xs.min = xMax - CHART_WINDOW; xs.max = xMax;
+    const xf = charts.force.options.scales.x;
+    xf.min = xMax - CHART_WINDOW; xf.max = xMax;
+    charts.state.update('none');
+    charts.force.update('none');
+  }
+  if (frameNo % 6 === 3) {
+    recolorPhase(charts.phase1, '0,212,255');
+    charts.phase1.update('none');
+    if (charts.phase2) { recolorPhase(charts.phase2, '255,210,74'); charts.phase2.update('none'); }
+  }
+  if (frameNo % 6 === 1) updateNN();
+  if (app.ctl === 'manual') updateManualHud();
+  if (frameNo % 12 === 5) {
+    $('mTime').textContent = app.simTime.toFixed(1);
+    if (app.ctl === 'manual') {
+      $('liveReward').textContent = 'N/A';
+      $('stEpLen').textContent = $('stRms').textContent = $('stPeak').textContent = '—';
+    } else {
+      $('liveReward').textContent = (app.lastR ?? 0).toFixed(3);
+      $('stEpLen').textContent = (app.simTime - app.stats.epStart).toFixed(1) + ' s';
+      $('stRms').textContent = (app.stats.n ? rad2deg(Math.sqrt(app.stats.sumSq / app.stats.n)) : 0).toFixed(2) + '°';
+      $('stPeak').textContent = app.stats.peakF.toFixed(1) + ' N';
+    }
+    if (app.ctl === 'rl' && app.rl[app.sysId].mode === 'training') updateRlStatus();
+  }
+}
+
+// ============================================================
+// 이벤트 배선 / 시스템 전환
+// ============================================================
+function switchSystem(id) {
+  app.sysId = id;
+  app.sys = id === 'single' ? SINGLE : DOUBLE;
+  sceneApi?.dispose();
+  sceneApi = id === 'single' ? buildSingleScene() : buildDoubleScene();
+  destroyCharts();
+  buildStateCharts();
+  buildPhaseCharts();
+  buildPerfChart();
+  buildCurveChart();
+  buildParamBox();
+  buildICBox();
+  buildEquations();
+  buildNN();
+  updateBadges();
+  updateRlStatus();
+  app.epHistory = [];
+  app.simTime = 0;
+  resetEpisode(false);
+  for (const b of document.querySelectorAll('#sysTabs button'))
+    b.classList.toggle('on', b.dataset.sys === id);
+}
+
+document.querySelectorAll('#sysTabs button').forEach(b =>
+  b.addEventListener('click', () => { if (b.dataset.sys !== app.sysId) switchSystem(b.dataset.sys); }));
+
+document.querySelectorAll('#ctlRadios input').forEach(r =>
+  r.addEventListener('change', () => {
+    app.ctl = r.value;
+    Object.assign(app.manual, { keyL: false, keyR: false, dragF: 0, dragging: false });
+    updateBadges();
+    buildParamBox();
+    buildNN();
+    updateRlStatus();
+    resetEpisode(true);
+  }));
+
+// ---------- Manual 모드 입력 ----------
+window.addEventListener('keydown', e => {
+  if (app.ctl !== 'manual') return;
+  if (e.key === 'ArrowLeft') { app.manual.keyL = true; e.preventDefault(); }
+  else if (e.key === 'ArrowRight') { app.manual.keyR = true; e.preventDefault(); }
+});
+window.addEventListener('keyup', e => {
+  if (e.key === 'ArrowLeft') app.manual.keyL = false;
+  else if (e.key === 'ArrowRight') app.manual.keyR = false;
+});
+
+renderer.domElement.addEventListener('pointerdown', e => {
+  if (app.ctl !== 'manual' || e.button !== 0) return;
+  app.manual.dragging = true;
+  app.manual.startX = e.clientX;
+  renderer.domElement.setPointerCapture(e.pointerId);
+});
+renderer.domElement.addEventListener('pointermove', e => {
+  if (!app.manual.dragging) return;
+  const fm = MANUAL_FMAX[app.sysId];
+  app.manual.dragF = clamp((e.clientX - app.manual.startX) * 0.15, -fm, fm);
+});
+function endManualDrag() {
+  app.manual.dragging = false;
+  app.manual.dragF = 0;
+}
+renderer.domElement.addEventListener('pointerup', endManualDrag);
+renderer.domElement.addEventListener('pointercancel', endManualDrag);
+renderer.domElement.addEventListener('mouseleave', endManualDrag);
+
+document.querySelectorAll('#chartTabs button').forEach(b =>
+  b.addEventListener('click', () => {
+    document.querySelectorAll('#chartTabs button').forEach(x => x.classList.toggle('on', x === b));
+    document.querySelectorAll('.ctab').forEach(t => t.classList.toggle('on', t.id === 'tab-' + b.dataset.tab));
+  }));
+
+$('resetBtn').addEventListener('click', () => resetEpisode(true));
+$('kickBtn').addEventListener('click', () => { app.kickT = 0.03; });
+$('icRand').addEventListener('change', e => { app.icRand = e.target.checked; });
+$('infoBtn').addEventListener('click', () => $('infoOverlay').classList.remove('hidden'));
+$('infoClose').addEventListener('click', () => $('infoOverlay').classList.add('hidden'));
+$('infoOverlay').addEventListener('click', e => { if (e.target.id === 'infoOverlay') $('infoOverlay').classList.add('hidden'); });
+
+// ============================================================
+// 시작
+// ============================================================
+buildDistBox();
+buildSpeedRadios();
+switchSystem('single');
+resize();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
